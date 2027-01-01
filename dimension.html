@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>維度明細</title>
+<link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="assets/icon-192.png">
+<meta name="theme-color" content="#2f6fde"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="風險體檢表">
+<link rel="stylesheet" href="assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+<script src="assets/common.js"></script>
+</head>
+<body>
+<main class="wrap" id="app"><p class="sub">載入中…</p></main>
+<script>
+renderShell();
+(async () => {
+  const app = document.getElementById("app");
+  let L;
+  try { L = await getJSON("latest.json"); } catch (e) { return showError(app, e); }
+  const key = qs("d") || L.dimensions[0].key;
+  const D = L.dimensions.find(d => d.key === key) || L.dimensions[0];
+  let H;
+  try { H = await getJSON(`history_${D.key}.json`); } catch (e) { return showError(app, e); }
+
+  app.innerHTML = `<div class="tabs">${L.dimensions.map(d => `<a href="?d=${d.key}" class="${d.key === D.key ? "active" : ""}">${d.label}</a>`).join("")}</div>
+    <div class="card"><div class="dim-head"><div><h2>${D.label}</h2><div class="sub">${D.question}</div></div>
+      <div style="text-align:right"><div class="score" style="color:${riskColor(D.score)}">${isNum(D.score) ? D.score.toFixed(0) : "—"}</div><div class="sub">維度分數（${L.date}）</div></div></div>
+      <div id="c_dim" class="chart"></div></div>
+    <div class="sub" style="margin:0 0 10px">每張圖上方：指標原始值（左軸）與加權指數（右軸）；下方：滾動百分位，紅底＝危險區（越高越危險的指標是 80 以上，越低越危險的是 20 以下），綠底＝相對安全區。拖曳下方滑桿或用滾輪縮放時間。</div>
+    <div id="inds"></div>`;
+
+  const zoom = [{ type: "inside", xAxisIndex: [0, 1] }, { type: "slider", xAxisIndex: [0, 1], height: 18, bottom: 6 }];
+  const ax = { axisLabel: { color: cssVar("--muted") }, splitLine: { lineStyle: { color: cssVar("--border") } } };
+
+  // 維度分數
+  const c0 = baseChart(document.getElementById("c_dim"));
+  c0.setOption({ ...baseOption(), xAxis: { type: "category", data: H.date, ...ax },
+    yAxis: [{ min: 0, max: 100, name: "分數", ...ax }, { scale: true, name: "加權指數", ...ax, splitLine: { show: false } }],
+    series: [{ name: "維度分數", type: "line", data: H.dim_score, showSymbol: false, lineStyle: { width: 1.4, color: cssVar("--danger") } },
+             { name: "加權指數", type: "line", yAxisIndex: 1, data: H.taiex_close, showSymbol: false, lineStyle: { width: 1, color: cssVar("--muted") } }] });
+
+  const BAD = "rgba(210,60,60,.15)", GOOD = "rgba(31,157,85,.15)";
+  const box = document.getElementById("inds");
+  for (const i of D.indicators) {
+    const h = H.indicators[i.key];
+    if (!h) continue;
+    const id = "c_" + i.key;
+    const cur = i.columns.length > 1 ? i.columns.map(c => fmt(i.values[c], 2, i.unit)).join(" / ") : fmt(i.value, 2, i.unit);
+    box.insertAdjacentHTML("beforeend", `<div class="card"><div class="dim-head"><div><h3>${i.label}
+        ${i.scored ? "" : '<span class="tag">參考，不計分</span>'} <span class="tag">${dirText(i.direction)}</span></h3>
+        <div class="sub">${i.formula || ""}</div>
+        ${i.unscored_months ? `<div class="sub">${i.unscored_months.join("、")} 月不計分（除息旺季）</div>` : ""}</div>
+        <div style="text-align:right"><div><b>${cur}</b></div><div class="sub">百分位 ${isNum(i.pctile) ? i.pctile.toFixed(0) : "—"}</div></div></div>
+        <div id="${id}" class="chart tall"></div></div>`);
+    const c = baseChart(document.getElementById(id));
+    const palette = [cssVar("--accent"), "#9b59b6"];
+    const vs = Object.entries(h.values).map(([col, data], k) => ({ name: Object.keys(h.values).length > 1 ? (col.includes("put") ? "賣權" : "買權") : i.label, type: "line", data, showSymbol: false,
+      lineStyle: { width: 1.3, color: palette[k] }, itemStyle: { color: palette[k] } }));
+    c.setOption({ ...baseOption(), dataZoom: zoom, tooltip: { trigger: "axis", confine: true },
+      axisPointer: { link: [{ xAxisIndex: "all" }] },
+      grid: [{ left: 56, right: 60, top: 30, height: "52%" }, { left: 56, right: 60, top: "70%", bottom: 40 }],
+      xAxis: [{ type: "category", data: H.date, gridIndex: 0, axisLabel: { show: false } },
+              { type: "category", data: H.date, gridIndex: 1, ...ax }],
+      yAxis: [{ scale: true, gridIndex: 0, ...ax }, { scale: true, gridIndex: 0, ...ax, splitLine: { show: false } },
+              { min: 0, max: 100, gridIndex: 1, interval: 50, ...ax }],
+      series: [...vs,
+        { name: "加權指數", type: "line", yAxisIndex: 1, data: H.taiex_close, showSymbol: false, lineStyle: { width: 0.8, color: cssVar("--muted") } },
+        { name: "百分位", type: "line", xAxisIndex: 1, yAxisIndex: 2, data: h.pctile, showSymbol: false, lineStyle: { width: 1, color: cssVar("--text") },
+          markArea: { silent: true, data: [[{ yAxis: 80, itemStyle: { color: i.direction === "lower_is_riskier" ? GOOD : BAD } }, { yAxis: 100 }],
+                                           [{ yAxis: 0, itemStyle: { color: i.direction === "lower_is_riskier" ? BAD : GOOD } }, { yAxis: 20 }]] } }] });
+  }
+})();
+</script>
+</body>
+</html>

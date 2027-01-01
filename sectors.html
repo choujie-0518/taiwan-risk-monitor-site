@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>族群強弱</title>
+<link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="assets/icon-192.png">
+<meta name="theme-color" content="#2f6fde"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="風險體檢表">
+<link rel="stylesheet" href="assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+<script src="assets/common.js"></script>
+</head>
+<body>
+<main class="wrap" id="app"><p class="sub">載入中…</p></main>
+<script>
+renderShell();
+(async () => {
+  const app = document.getElementById("app");
+  let X;
+  try { X = await getJSON("sectors.json"); } catch (e) { return showError(app, e); }
+  const D = X.date, N = D.length, st = X.settings;
+  const UP = "#d23c3c", DN = "#1f9d55";                       // 台股慣例：紅漲綠跌
+  const col = v => !isNum(v) ? "inherit" : v > 0 ? UP : v < 0 ? DN : "inherit";
+  const sgn = (v, nd = 2) => isNum(v) ? (v > 0 ? "+" : "") + v.toFixed(nd) + "%" : "—";
+  const sIdx = Object.fromEntries((X.stock_dates || []).map((d, i) => [d, i]));
+  const snap = d => { let i = D.findIndex(x => x > d); return i === -1 ? N - 1 : Math.max(0, i - 1); };
+  let cur = N - 1, period = 1, selSector = null, view = "theme";
+  const G = () => view === "theme" ? X.sectors : (X.industries || []);
+
+  app.innerHTML = `
+  <section class="card">
+    <div class="datebar"><b>查看日期</b>
+      <button class="btn" id="prev">◀ 前一天</button><input type="date" id="pick" min="${D[0]}" max="${D[N - 1]}">
+      <button class="btn" id="next">後一天 ▶</button><button class="btn primary" id="latest">回到最新</button><span id="tag"></span></div>
+    <div class="tabs" style="margin:10px 0 0" id="view"><a href="#" data-v="theme" class="active">主題族群</a><a href="#" data-v="industry">官方產業別</a></div>
+    <div class="help" style="margin-top:6px" id="cov"></div>
+    <div class="help" style="margin-top:6px">名單＝上市＋上櫃合併後，當天成交值前 ${st.universe_top_n} 大的普通股（合計 ${st.universe_top_n} 檔，不含 ETF）；「當日」漲跌＝名單內成分股的等權平均；「近 5 日／近 20 日」與下方大跌事件表＝該族群全部成分股（不管當天有沒有進名單）的等權平均累計，避免名單偏向當天大漲的股票而高估。紅漲綠跌。主題族群的成分股是 2026-12 的現行分類，套用到過去屬於事後分類，只供參考。</div>
+  </section>
+  <section class="card">
+    <div class="dim-head"><h2 id="title"></h2>
+      <div class="tabs" style="margin:0" id="per"><a href="#" data-p="1" class="active">當日</a><a href="#" data-p="5">近 5 日</a><a href="#" data-p="20">近 20 日</a></div></div>
+    <div id="bar" class="chart tall"></div>
+    <div class="help">點長條或下表的族群，看成分股當天的漲跌。</div>
+    <div class="tbl-wrap"><table id="tbl" style="margin-top:8px"></table></div>
+  </section>
+  <section class="card" id="members" style="display:none"></section>
+  <section class="card" id="maCard">
+    <div class="dim-head"><h2>均線強弱（比大盤）</h2><div class="tabs" style="margin:0;flex-wrap:nowrap;flex-shrink:0;gap:6px;white-space:nowrap" id="maTabs"></div></div>
+    <p class="summary" id="maSum"></p>
+    <div class="help">強弱差＝族群距離自己均線的 % − 加權指數距離自己均線的 %。<b style="color:${UP}">紅色＝比大盤強</b>，<b style="color:${DN}">綠色＝比大盤弱</b>。比大盤強不代表在漲，也可能只是跌得比較少，請看表中的「距自己均線」。</div>
+    <div id="maBar" class="chart tall"></div>
+    <h3 id="maLineT" style="margin-top:12px"></h3>
+    <div id="maLine" class="chart"></div>
+    <div class="help">點長條或下表的族群，換看該族群的走勢。</div>
+    <div class="tbl-wrap"><table id="maTbl" style="margin-top:8px"></table></div>
+    <details class="help" style="margin-top:8px"><summary>怎麼算的</summary>族群走勢用全部成分股每天的等權平均漲跌連乘而成，不管當天有沒有進成交值前 ${st.universe_top_n} 大，和「近 5 日／近 20 日」同一口徑。加權指數是市值加權，受台積電影響很大；族群則每檔權重相同。兩邊都沒有還原除息。單日漲跌超過 ±${(st.daily_return_cap * 100).toFixed(1)}% 的異常日（分割、減資等）不採計。此區只供觀察，不計入風險溫度與恐慌指標。</details>
+  </section>
+  <section class="grid g2"><div class="card"><h3>當天漲最多（名單內）</h3><div class="tbl-wrap"><table id="up"></table></div></div>
+    <div class="card"><h3>當天跌最多（名單內）</h3><div class="tbl-wrap"><table id="down"></table></div></div></section>
+  <section class="card"><h2>大跌時哪些族群跌最深、誰先止跌？</h2>
+    <div class="help">從大盤高點到大盤低點各族群的跌幅；「止跌」＝族群自己的低點比大盤低點早或晚幾個交易日（負數＝比大盤先止跌）；反彈＝大盤低點後 10 個交易日的漲幅。</div>
+    <div style="margin:8px 0"><select id="ev" class="btn"></select></div>
+    <div class="tbl-wrap"><table id="evt"></table></div></section>`;
+
+  const bar = baseChart(document.getElementById("bar"));
+  bar.on("click", p => { selSector = G().find(s => s.label === p.name)?.key; render(cur); });
+  // 和大盤比均線強弱
+  const MA_NAME = { 5: "週線", 10: "10 日線", 20: "月線", 60: "季線" }, maName = n => MA_NAME[n] || n + " 日線";
+  const WIN = st.ma_windows || [], TX = X.taiex_ma_gap_pct;
+  let maN = WIN.includes(20) ? 20 : WIN[0], maBar, maLine;
+  const maOn = !!TX && WIN.length > 0;
+  if (maOn) {
+    maBar = baseChart(document.getElementById("maBar")); maLine = baseChart(document.getElementById("maLine"));
+    maBar.on("click", p => { selSector = G().find(s => s.label === p.name)?.key; render(cur); });
+    document.getElementById("maTabs").innerHTML = WIN.map(n => `<a href="#" data-n="${n}" class="${n === maN ? "active" : ""}">${maName(n)}</a>`).join("");
+    document.querySelectorAll("#maTabs a").forEach(a => a.onclick = ev => { ev.preventDefault(); maN = +a.dataset.n;
+      document.querySelectorAll("#maTabs a").forEach(x => x.classList.toggle("active", x === a)); renderMA(); });
+  } else document.getElementById("maCard").style.display = "none";   // 舊資料還沒有這個欄位
+  const own = (s, n, i) => s.ma_gap_pct?.[n]?.[i], rel = (s, n, i) => isNum(own(s, n, i)) && isNum(TX[n][i]) ? own(s, n, i) - TX[n][i] : null;
+  const side = v => `${v >= 0 ? "上方" : "下方"} ${Math.abs(v).toFixed(1)}%`;
+
+  function renderMA() {
+    if (!maOn) return;
+    const nm = maName(maN), tx = TX[maN][cur];
+    const rows = G().filter(s => s.key !== "other").map(s => ({ s, v: rel(s, maN, cur) })).filter(o => isNum(o.v)).sort((a, b) => a.v - b.v);
+    const sum = document.getElementById("maSum"), ok = rows.length > 0;
+    ["maBar", "maLine", "maLineT", "maTbl"].forEach(id => document.getElementById(id).style.display = ok ? "" : "none");
+    if (!ok) { sum.textContent = `${D[cur]} 之前的資料不足 ${maN} 個交易日，算不出${nm}。`; return; }
+    sum.innerHTML = `加權指數在${nm}<b>${side(tx)}</b>。${rows.length} 個族群中，<b>${rows.filter(o => o.v > 0).length}</b> 個比大盤強，<b>${rows.filter(o => own(o.s, maN, cur) > 0).length}</b> 個站上自己的${nm}。`;
+    const el = document.getElementById("maBar"), h = Math.max(320, rows.length * 24 + 40);
+    el.style.height = h + "px"; maBar.resize();
+    const lo = Math.min(0, rows[0].v), hi = Math.max(0, rows[rows.length - 1].v), pad = (hi - lo) * (IS_NARROW ? 0.24 : 0.08);   // 留位置給數字標籤
+    maBar.setOption({ ...baseOption(), legend: { show: false }, dataZoom: [],
+      tooltip: { trigger: "axis", confine: true, axisPointer: { type: "shadow" }, formatter: ps => { const o = rows[ps[0].dataIndex];
+        return `<b>${o.s.label}</b><br>強弱差 ${sgn(o.v, 1)}<br>距自己${nm} ${sgn(own(o.s, maN, cur), 1)}<br>加權指數距${nm} ${sgn(tx, 1)}`; } },
+      grid: { left: IS_NARROW ? 122 : 184, right: 12, top: 10, bottom: 24 },
+      xAxis: { type: "value", min: lo < 0 ? lo - pad : 0, max: hi > 0 ? hi + pad : 0, axisLabel: { formatter: v => +v.toFixed(1) + "%", showMinLabel: false, showMaxLabel: false, color: cssVar("--muted") }, splitLine: { lineStyle: { color: cssVar("--border") } } },
+      yAxis: { type: "category", data: rows.map(o => o.s.label), axisLabel: { color: cssVar("--text"), interval: 0, fontSize: IS_NARROW ? 11 : 12, lineHeight: 12, width: IS_NARROW ? 112 : 174, overflow: "break" } },
+      series: [{ type: "bar", barMaxWidth: 16, data: rows.map(o => ({ value: +o.v.toFixed(2), itemStyle: { color: o.v >= 0 ? UP : DN }, label: { position: o.v >= 0 ? "right" : "left" } })),
+                 label: { show: true, formatter: p => sgn(p.value, 1), color: cssVar("--muted"), fontSize: 11 } }] }, true);
+
+    const S = (rows.find(o => o.s.key === selSector) || rows[rows.length - 1]).s;
+    document.getElementById("maLineT").textContent = `${S.label}與加權指數：距離各自${nm}的 %`;
+    const from = D.findIndex((_, i) => isNum(own(S, maN, i)));
+    const line = (name, get, color) => ({ name, type: "line", showSymbol: false, connectNulls: false, data: D.slice(from).map((_, k) => get(k + from)), lineStyle: { width: 2, color }, itemStyle: { color } });
+    const a = line(S.label, i => own(S, maN, i), cssVar("--accent"));
+    a.markLine = { symbol: "none", silent: true, label: { show: false }, data: [{ yAxis: 0, lineStyle: { color: cssVar("--muted"), type: "solid", width: 1 } }, { xAxis: D[cur], lineStyle: { color: cssVar("--muted"), type: "dashed" } }] };
+    maLine.setOption({ ...baseOption(), tooltip: { trigger: "axis", confine: true, valueFormatter: v => sgn(v, 1) },
+      xAxis: { type: "category", data: D.slice(from), axisLabel: { color: cssVar("--muted") } },
+      yAxis: { type: "value", axisLabel: { formatter: "{value}%", color: cssVar("--muted") }, splitLine: { lineStyle: { color: cssVar("--border") } } },
+      series: [a, line("加權指數", i => TX[maN][i], cssVar("--high"))] }, true);
+
+    const cell = v => `<td class="num" style="color:${col(v)}">${sgn(v, 1)}</td>`;
+    document.getElementById("maTbl").innerHTML = `<tr><th>族群</th><th class="num">距自己${nm}</th>${WIN.map(n => `<th class="num">${maName(n)}強弱差</th>`).join("")}<th>和大盤比</th></tr>
+      <tr><td><b>加權指數</b></td>${cell(tx)}${WIN.map(() => `<td class="num">—</td>`).join("")}<td></td></tr>` +
+      rows.slice().reverse().map(({ s }) => { const v = WIN.map(n => rel(s, n, cur));
+        const t = !v.every(isNum) ? "—" : v.every(x => x > 0) ? "全部較強" : v.every(x => x < 0) ? "全部較弱" : "強弱互見";
+        return `<tr class="clickable${s.key === S.key ? " sel" : ""}" data-k="${s.key}"><td style="min-width:8.5em">${s.label}</td>${cell(own(s, maN, cur))}${v.map(cell).join("")}<td style="white-space:nowrap">${t}</td></tr>`; }).join("");
+    document.querySelectorAll("#maTbl tr.clickable").forEach(tr => tr.onclick = () => { selSector = tr.dataset.k; renderMA(); });
+  }
+  const retOf = (s, i) => period === 1 ? s.ret_1d_pct[i] : chg(s, i, period);
+  const chg = (s, i, n) => i >= n && isNum(s.index[i]) && isNum(s.index[i - n]) ? (s.index[i] / s.index[i - n] - 1) * 100 : null;
+  const r5 = (s, i) => chg(s, i, 5), r20 = (s, i) => chg(s, i, 20);
+
+  function render(i) {
+    cur = Math.max(1, Math.min(N - 1, i));
+    const d = D[cur];
+    document.getElementById("pick").value = d;
+    document.getElementById("tag").innerHTML = cur === N - 1 ? '<span class="tag">最新資料</span>' : `<span class="histnote">歷史資料（${N - 1 - cur} 個交易日前）</span>`;
+    document.getElementById("title").textContent = `${d} 族群強弱`;
+    const cv = X.theme_coverage_pct ? X.theme_coverage_pct[cur] : null;
+    document.getElementById("cov").innerHTML = view === "theme"
+      ? `主題族群涵蓋當天名單的 <b>${isNum(cv) ? cv + "%" : "—"}</b>，其餘歸「其他（未分類）」。想看每一檔都有分類，切到「官方產業別」。`
+      : `官方產業別：證交所／櫃買中心的產業分類，名單內每一檔都有歸屬。`;
+    const rows = G().map(s => ({ s, v: retOf(s, cur) })).filter(o => isNum(o.v)).sort((a, b) => a.v - b.v);
+    const el = document.getElementById("bar"), h = Math.max(320, rows.length * 24 + 40);
+    if (el.style.height !== h + "px") { el.style.height = h + "px"; bar.resize(); }
+    const ext = v => Math.abs(v) < 1e-9 ? 0 : v * 1.18;
+    bar.setOption({ ...baseOption(), legend: { show: false }, dataZoom: [], tooltip: { trigger: "axis", axisPointer: { type: "shadow" }, valueFormatter: v => sgn(v) },
+      grid: { left: 8, right: 12, top: 10, bottom: 20, containLabel: true },
+      xAxis: { type: "value", min: v => ext(Math.min(0, v.min)), max: v => ext(Math.max(0, v.max)), axisLabel: { formatter: "{value}%", color: cssVar("--muted") }, splitLine: { lineStyle: { color: cssVar("--border") } } },
+      yAxis: { type: "category", data: rows.map(o => o.s.label), axisLabel: { color: cssVar("--text"), interval: 0, fontSize: 12 } },
+      series: [{ type: "bar", data: rows.map(o => ({ value: +o.v.toFixed(2), itemStyle: { color: o.v >= 0 ? UP : DN }, label: { position: o.v >= 0 ? "right" : "left" } })),
+                 barMaxWidth: 16, label: { show: true, position: "right", formatter: p => sgn(p.value), color: cssVar("--muted"), fontSize: 11 } }] }, true);
+    document.getElementById("tbl").innerHTML = `<tr><th>族群</th><th class="num">當日</th><th class="num">近 5 日</th><th class="num">近 20 日</th><th class="num">上漲比例</th><th class="num">名單內檔數</th></tr>` +
+      rows.slice().reverse().map(({ s }) => { const a = s.ret_1d_pct[cur], b = r5(s, cur), c = r20(s, cur);
+        return `<tr class="clickable${selSector === s.key ? " sel" : ""}" data-k="${s.key}"><td>${s.label}</td><td class="num" style="color:${col(a)}">${sgn(a)}</td>
+          <td class="num" style="color:${col(b)}">${sgn(b)}</td><td class="num" style="color:${col(c)}">${sgn(c)}</td>
+          <td class="num">${isNum(s.up_pct[cur]) ? s.up_pct[cur] + "%" : "—"}</td><td class="num">${s.members[cur] ?? "—"}</td></tr>`; }).join("");
+    document.querySelectorAll("#tbl tr.clickable").forEach(tr => tr.onclick = () => { selSector = tr.dataset.k; render(cur); });
+
+    // 成分股
+    const m = document.getElementById("members"), si = sIdx[d];
+    const sec = G().find(s => s.key === selSector);
+    if (sec && sec.key !== "other") {
+      m.style.display = "";
+      let list = Object.entries(sec.stocks).map(([id, nm]) => ({ id, nm: nm || (X.names || {})[id] || "", v: X.member_ret_1d_pct?.[id]?.[si] }));
+      if (view === "industry") list = list.filter(o => isNum(o.v));            // 產業別成分股很多，只列當天在名單內的
+      list.sort((a, b) => (b.v ?? -999) - (a.v ?? -999));
+      m.innerHTML = `<h3>${sec.label}：${d} 成分股</h3><div class="help">「—」＝當天不在成交值前 ${st.universe_top_n} 名，或已超出個股資料保留期間（約 300 個交易日）。</div>
+        <div class="tbl-wrap"><table style="margin-top:6px"><tr><th>代號</th><th>名稱</th><th class="num">當日漲跌</th></tr>
+        ${list.map(o => `<tr><td>${o.id}</td><td>${o.nm}</td><td class="num" style="color:${col(o.v)}">${sgn(o.v)}</td></tr>`).join("")}</table></div>`;
+    } else m.style.display = "none";
+
+    // 漲跌最多
+    const mv = X.movers?.[d];
+    const tb = arr => `<tr><th>代號</th><th>名稱</th><th class="num">漲跌</th><th>主題／產業</th></tr>` + (arr || []).map(([id, nm, v, sc, ind]) =>
+      `<tr><td>${id}</td><td>${nm}</td><td class="num" style="color:${col(v)}">${sgn(v)}</td><td class="help">${sc}${ind ? "／" + ind : ""}</td></tr>`).join("");
+    document.getElementById("up").innerHTML = mv ? tb(mv.up) : `<tr><td class="sub">這天超出個股資料保留期間</td></tr>`;
+    document.getElementById("down").innerHTML = mv ? tb(mv.down) : "";
+    renderMA();
+    history.replaceState(null, "", cur === N - 1 ? location.pathname : `?date=${d}`);
+  }
+
+  // 大跌事件
+  let evs = (X.events || []).slice().reverse();
+  const sel = document.getElementById("ev");
+  sel.innerHTML = evs.length ? evs.map((e, k) => `<option value="${k}">${e.high_date} → ${e.low_date}（大盤 ${sgn(e.taiex_decline_pct, 1)}）${e.ongoing ? " 進行中" : ""}</option>`).join("")
+    : `<option>個股資料期間內沒有 ≥ 10% 的修正</option>`;
+  const lab = Object.fromEntries([...X.sectors, ...(X.industries || [])].map(s => [s.key, s.label]));
+  function showEv(k) {
+    const e = evs[k];
+    if (!e) return;
+    document.getElementById("evt").innerHTML = `<tr><th>族群</th><th class="num">高點→大盤低點</th><th class="num">期間最大跌幅</th><th class="num">止跌（相對大盤，日）</th><th>族群低點日</th><th class="num">低點後 10 日反彈</th></tr>` +
+      e.sectors.slice().sort((a, b) => (a.decline_pct ?? 0) - (b.decline_pct ?? 0)).map(s => `<tr><td>${lab[s.sector]}</td>
+        <td class="num" style="color:${col(s.decline_pct)}">${sgn(s.decline_pct, 1)}</td><td class="num">${sgn(s.max_decline_pct, 1)}</td>
+        <td class="num"><b>${s.low_vs_market_days > 0 ? "+" : ""}${s.low_vs_market_days}</b>${s.low_vs_market_days < 0 ? " 先止跌" : ""}</td><td>${s.own_low_date}</td>
+        <td class="num" style="color:${col(s.rebound_pct)}">${sgn(s.rebound_pct, 1)}</td></tr>`).join("");
+  }
+  sel.onchange = () => showEv(+sel.value);
+  document.querySelectorAll("#view a").forEach(a => a.onclick = ev => { ev.preventDefault(); view = a.dataset.v; selSector = null;
+    document.querySelectorAll("#view a").forEach(x => x.classList.toggle("active", x === a));
+    evs = ((view === "theme" ? X.events : X.events_industry) || []).slice().reverse(); showEv(+sel.value || 0); render(cur); });
+  showEv(0);
+
+  document.getElementById("prev").onclick = () => render(cur - 1);
+  document.getElementById("next").onclick = () => render(cur + 1);
+  document.getElementById("latest").onclick = () => render(N - 1);
+  document.getElementById("pick").onchange = e => e.target.value && render(snap(e.target.value));
+  document.querySelectorAll("#per a").forEach(a => a.onclick = ev => { ev.preventDefault(); period = +a.dataset.p;
+    document.querySelectorAll("#per a").forEach(x => x.classList.toggle("active", x === a)); render(cur); });
+  document.addEventListener("keydown", e => { if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+    if (e.key === "ArrowLeft") render(cur - 1); if (e.key === "ArrowRight") render(cur + 1); });
+  const q = qs("date");
+  render(q ? snap(q) : N - 1);
+})();
+</script>
+</body>
+</html>

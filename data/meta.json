@@ -1,0 +1,103 @@
+{
+  "sources": {
+    "twse": {
+      "status": "ok",
+      "checked_at": "2027-01-02T05:26:37+08:00",
+      "last_success_at": "2027-01-02T05:26:37+08:00",
+      "last_data_date": "2026-12-31",
+      "datasets": {
+        "taiex_ohlc+market_turnover": {
+          "rows": 3171,
+          "last_date": "2026-12-31"
+        },
+        "daily_tables": {
+          "rows": 3171,
+          "last_date": "2026-12-31"
+        }
+      }
+    },
+    "taifex": {
+      "status": "failed",
+      "checked_at": "2027-01-02T05:32:06+08:00",
+      "last_success_at": "2027-01-01T05:03:17+08:00",
+      "last_data_date": "2026-12-31",
+      "datasets": {
+        "fut_institutional": {
+          "error": "taifex https://www.taifex.com.tw/cht/3/futContractsDateDown 重試 5 次仍失敗：403 Client Error: Forbidden for url: https://www.taifex.com.tw/cht/3/futContractsDateDown"
+        },
+        "fut_daily": {
+          "error": "taifex https://www.taifex.com.tw/cht/3/futDataDown 重試 5 次仍失敗：403 Client Error: Forbidden for url: https://www.taifex.com.tw/cht/3/futDataDown"
+        },
+        "pc_ratio": {
+          "error": "taifex https://www.taifex.com.tw/cht/3/pcRatioDown 重試 5 次仍失敗：403 Client Error: Forbidden for url: https://www.taifex.com.tw/cht/3/pcRatioDown"
+        },
+        "opt_max_oi": {
+          "error": "taifex https://www.taifex.com.tw/cht/3/optDataDown 重試 5 次仍失敗：403 Client Error: Forbidden for url: https://www.taifex.com.tw/cht/3/optDataDown"
+        },
+        "tw_vix": {
+          "error": "taifex https://www.taifex.com.tw/cht/7/getVixData 重試 5 次仍失敗：403 Client Error: Forbidden for url: https://www.taifex.com.tw/cht/7/getVixData?filesname=20270101"
+        }
+      },
+      "error": "fut_institutional: taifex https://www.taifex.com.tw/cht/3/futContractsDateDown 重試 5 次仍失敗：403 Client Error: Forbidden for url: https://www.taifex.com.tw/cht/3/futContractsDateDown; fut_daily: taifex https://www.taifex.com.tw/cht/3/futDataDown 重試 5 次仍失敗：403 Client Error: Forbidden for url: https://www.taifex.com.tw/cht/3/futDataDown; pc_ratio: taifex https://www.taifex.com.tw/cht/3/pcRatioDown 重試 5 次仍失敗：403 Client Error: Forbidden for url: https://www.taifex.com.tw/cht/3/pcRatioDown; opt_max_oi: t"
+    },
+    "yahoo": {
+      "status": "ok",
+      "checked_at": "2027-01-02T05:32:20+08:00",
+      "last_success_at": "2027-01-02T05:32:20+08:00",
+      "last_data_date": "2026-12-31",
+      "datasets": {
+        "daily_prices": {
+          "rows": 35976,
+          "last_date": "2026-12-31"
+        },
+        "freshness": {
+          "rows": 35976,
+          "last_date": "2026-12-31"
+        }
+      }
+    },
+    "fred": {
+      "status": "ok",
+      "checked_at": "2027-01-02T05:32:23+08:00",
+      "datasets": {
+        "series": {
+          "rows": 19124,
+          "last_date": "2026-12-30"
+        }
+      },
+      "last_success_at": "2027-01-02T05:32:23+08:00",
+      "last_data_date": "2026-12-30"
+    },
+    "finmind": {
+      "status": "ok",
+      "checked_at": "2027-01-02T05:32:24+08:00",
+      "last_success_at": "2027-01-02T05:32:24+08:00",
+      "last_data_date": "2026-12-31",
+      "datasets": {
+        "stock_price": {
+          "rows": 6337,
+          "last_date": "2026-12-31"
+        }
+      }
+    },
+    "tpex": {
+      "status": "ok",
+      "checked_at": "2027-01-02T05:26:39+08:00",
+      "last_success_at": "2027-01-02T05:26:39+08:00",
+      "last_data_date": "2026-12-31",
+      "datasets": {
+        "stock_quotes": {
+          "rows": 264408,
+          "last_date": "2026-12-31"
+        }
+      }
+    },
+    "industry": {
+      "status": "ok",
+      "checked_at": "2027-01-01T05:02:44+08:00",
+      "last_success_at": "2027-01-01T05:02:44+08:00",
+      "last_data_date": "2027-01-01"
+    }
+  },
+  "updated_at": "2027-01-02T05:32:24+08:00"
+}

@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>事件研究</title>
+<link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="assets/icon-192.png">
+<meta name="theme-color" content="#2f6fde"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="風險體檢表">
+<link rel="stylesheet" href="assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+<script src="assets/common.js"></script>
+</head>
+<body>
+<main class="wrap" id="app"><p class="sub">載入中…</p></main>
+<script>
+renderShell();
+(async () => {
+  const app = document.getElementById("app");
+  let E, H, L;
+  try { [E, H, L] = await Promise.all([getJSON("events.json"), getJSON("history.json"), getJSON("latest.json")]); }
+  catch (e) { return showError(app, e); }
+  const dims = L.dimensions.map(d => [d.key, d.label]);
+  const lab = Object.fromEntries(dims);
+  const total = L.bottom_total;
+  const evs = E.events;
+
+  app.innerHTML = `<div class="card"><h2>歷次修正段</h2>
+    <div class="sub">規則：從前高回落 ≥ ${L.events_rule.drawdown_threshold_pct}% 為一次修正；自低點反彈 ≥ ${L.events_rule.rebound_reset_pct}% 或站回前高為結束。演算法自動偵測，沒有手挑事件。★ 為 2026 年指定事件。點一列看細節。融資欄＝融資餘額 20 日變化%（負＝減少），比較每次大跌時融資降了多少。</div>
+    <div class="tbl-wrap"><table id="list" style="margin-top:8px"></table></div></div>
+    <div class="card" id="layers"></div>
+    <div class="card" id="detail"></div>
+    <div class="grid g2" id="summary"></div>
+    <div class="card" id="trades" style="display:none"></div>`;
+
+  // ---------- 兩層抄底訊號 ----------
+  if (E.layers && E.layer_summary) {
+    const LC = E.layers, EV = LC.evaluation, nm = { panic: LC.panic_zone.label, confirm: LC.confirm.label };
+    const cell = x => !x ? "<td colspan=4>—</td>" : x.date ? `<td>${x.date}</td><td class="num">${x.days_from_low > 0 ? "+" : ""}${x.days_from_low}</td>
+      <td class="num">${pct(x.above_low_pct)}</td><td class="num" style="${x.false_start ? "color:var(--danger);font-weight:700" : ""}">${pct(x.further_drop_pct)}${x.false_start ? " ⚠" : ""}</td>`
+      : `<td colspan=4 class="sub">${x.known ? "這次沒亮" : "資料不足"}</td>`;
+    const num = (v, u) => isNum(v) ? (u === "日" ? (v > 0 ? "+" : "") + v.toFixed(0) + " 日" : v.toFixed(1) + "%") : "—";
+    document.getElementById("layers").innerHTML = `<h2>兩層抄底訊號：在歷次修正中什麼時候亮？</h2>
+      <div class="help">${nm.panic}＝恐慌指數 ≥ ${LC.panic_zone.min_score} 且加權指數距季線 ≤ ${LC.panic_zone.max_ma60_deviation_pct}%（${LC.panic_zone.action}）；
+      ${nm.confirm}＝底部條件亮 ≥ ${LC.confirm.min_count} 個${LC.confirm.requires_panic_within_days ? `，且第一層在過去 ${LC.confirm.requires_panic_within_days} 日內亮過` : ""}（${LC.confirm.action}）。門檻事先固定，沒有依結果調整。<br>
+      每次修正從「${EV.search_from}」那天起找第一次亮燈，找到低點後 ${EV.after_low_days} 日為止。「距低點」負值＝比最低點早幾個交易日；
+      「高於低點」＝亮燈當天指數還比最低點高多少；「之後再跌」＝亮燈後 ${EV.forward_days} 日內最多再跌多少，超過 ${EV.false_start_drop_pct}% 標 ⚠（亮太早）。</div>
+      <div class="tbl-wrap"><table style="margin-top:8px"><tr><th>樣本</th><th>訊號</th><th class="num">事件數</th><th class="num">有亮</th><th class="num">距低點（中位數）</th>
+        <th class="num">高於低點（中位數）</th><th class="num">之後再跌（中位數）</th><th class="num">亮太早 ⚠</th></tr>
+        ${E.layer_summary.map(r => `<tr><td>${r.sample === "in" ? "樣本內" : "樣本外（準）"}</td><td>${nm[r.layer]}</td><td class="num">${r.events}</td><td class="num">${r.triggered}</td>
+          <td class="num">${num(r.median_days_from_low, "日")}</td><td class="num">${num(r.median_above_low_pct)}</td><td class="num">${num(r.median_further_drop_pct)}</td>
+          <td class="num">${r.false_starts}</td></tr>`).join("")}</table></div>
+      <details style="margin-top:8px"><summary>每次修正的明細</summary><div class="tbl-wrap"><table style="margin-top:6px">
+        <tr><th rowspan=2>#</th><th rowspan=2>低點日</th><th rowspan=2 class="num">跌幅</th><th colspan=4>${nm.panic}</th><th colspan=4>${nm.confirm}</th></tr>
+        <tr><th>亮燈日</th><th class="num">距低點</th><th class="num">高於低點</th><th class="num">之後再跌</th><th>亮燈日</th><th class="num">距低點</th><th class="num">高於低點</th><th class="num">之後再跌</th></tr>
+        ${evs.map((e, k) => `<tr><td>${k + 1}</td><td>${e.low_date}${e.highlight ? " ★" : ""}</td><td class="num">${pct(e.drawdown_pct)}</td>
+          ${cell(e.layers && e.layers.panic)}${cell(e.layers && e.layers.confirm)}</tr>`).join("")}</table></div></details>`;
+  } else document.getElementById("layers").style.display = "none";
+
+  const list = document.getElementById("list");
+  list.innerHTML = `<tr><th>#</th><th>高點日</th><th>低點日</th><th class="num">跌幅</th><th class="num">天數</th><th>樣本</th><th>低點日燈號</th><th class="num" title="融資餘額 20 日變化%，高點到低點期間最大減幅">融資 20 日最大減幅</th><th class="num">低點日融資 20 日變化</th><th></th></tr>` +
+    evs.map((e, k) => { const lo = e.checkpoints["低點日"] || {};
+      return `<tr class="clickable" data-k="${k}"><td>${k + 1}</td><td>${e.high_date}</td><td>${e.low_date}</td><td class="num">${pct(e.drawdown_pct)}</td>
+        <td class="num">${e.days_to_low}</td><td>${{ in: "樣本內", out: "樣本外（準）" }[e.sample] || "樣本前"}</td><td>${lo.bottom_count ?? "—"}/${total}</td>
+        <td class="num">${pct((e.margin_chg_20d || {}).min_high_to_low)}</td><td class="num">${pct((e.margin_chg_20d || {}).at_low)}</td>
+        <td>${e.highlight ? "★" : ""}${e.ongoing ? ' <span class="tag">進行中</span>' : ""}</td></tr>`; }).join("");
+  list.querySelectorAll("tr.clickable").forEach(tr => tr.onclick = () => show(+tr.dataset.k));
+
+  const idx = Object.fromEntries(H.date.map((d, i) => [d, i]));
+  const trades = (E.trades || []);
+  let chart;
+  function show(k) {
+    list.querySelectorAll("tr").forEach(tr => tr.classList.toggle("sel", tr.dataset.k == k));
+    const e = evs[k];
+    const cps = Object.entries(e.checkpoints);
+    const box = document.getElementById("detail");
+    box.innerHTML = `<h2>${e.high_date} → ${e.low_date}（${pct(e.drawdown_pct)}）${e.highlight ? " ★" : ""}</h2>
+      <div class="sub">上圖：加權指數與檢查點；下圖：每日亮燈數（0–${total}）。${trades.length ? "▲ 為你的進場點。" : ""}</div>
+      <div id="ev_chart" class="chart tall"></div>
+      <div class="tbl-wrap"><table><tr><th>時間點</th><th>日期</th><th class="num">加權指數</th><th class="num">風險溫度</th>${dims.map(([, l]) => `<th>${l}</th>`).join("")}<th>燈號</th></tr>
+      ${cps.map(([name, s]) => s ? `<tr><td>${name}</td><td>${s.date}</td><td class="num">${fmt(s.taiex_close, 0)}</td><td class="num">${isNum(s.risk_temperature) ? s.risk_temperature.toFixed(0) : "—"}</td>
+        ${dims.map(([d]) => `<td>${mark(s.bottom[d])}</td>`).join("")}<td><b>${s.bottom_count}/${s.bottom_total}</b></td></tr>` : `<tr><td>${name}</td><td colspan="${dims.length + 4}" class="sub">尚未發生</td></tr>`).join("")}
+      </table></div><div class="sub">估值欄只供參考，不計入燈號。</div>`;
+    const i0 = Math.max(0, (idx[e.high_date] ?? 0) - 60);
+    const iLow = idx[e.low_date] ?? H.date.length - 1;
+    const i1 = Math.min(H.date.length - 1, iLow + 80);
+    const dates = H.date.slice(i0, i1 + 1);
+    const cpMarks = cps.filter(([, s]) => s && idx[s.date] !== undefined).map(([name, s]) => ({ name, coord: [s.date, s.taiex_close], value: name }));
+    const tr = trades.filter(t => t.date >= dates[0] && t.date <= dates[dates.length - 1] && idx[t.date] !== undefined)
+      .map(t => ({ name: `買進 ${t.ticker}`, coord: [t.date, H.taiex_close[idx[t.date]]], value: "買", symbol: "triangle", symbolSize: 14, itemStyle: { color: cssVar("--accent") } }));
+    if (chart) chart.dispose();
+    chart = baseChart(document.getElementById("ev_chart"));
+    const ax = { axisLabel: { color: cssVar("--muted") }, splitLine: { lineStyle: { color: cssVar("--border") } } };
+    chart.setOption({ ...baseOption(), legend: { show: false }, axisPointer: { link: [{ xAxisIndex: "all" }] },
+      dataZoom: [{ type: "inside", xAxisIndex: [0, 1] }, { type: "slider", xAxisIndex: [0, 1], height: 18, bottom: 6 }],
+      grid: [{ left: 60, right: 20, top: 20, height: "55%" }, { left: 60, right: 20, top: "72%", bottom: 40 }],
+      xAxis: [{ type: "category", data: dates, gridIndex: 0, axisLabel: { show: false } }, { type: "category", data: dates, gridIndex: 1, ...ax }],
+      yAxis: [{ scale: true, gridIndex: 0, ...ax }, { min: 0, max: total, interval: 1, gridIndex: 1, ...ax }],
+      series: [{ name: "加權指數", type: "line", data: H.taiex_close.slice(i0, i1 + 1), showSymbol: false, lineStyle: { width: 1.4, color: cssVar("--text") },
+                 markPoint: { symbolSize: 40, label: { fontSize: 10 }, data: [...cpMarks.map(m => ({ ...m, itemStyle: { color: cssVar("--high") } })), ...tr] } },
+               { name: "亮燈數", type: "bar", xAxisIndex: 1, yAxisIndex: 1, data: H.bottom_count.slice(i0, i1 + 1), itemStyle: { color: cssVar("--ok") } }] });
+  }
+  const hl = evs.map((e, k) => e.highlight ? k : -1).filter(k => k >= 0);
+  if (evs.length) show(hl.length ? hl[hl.length - 1] : evs.length - 1);
+
+  document.getElementById("summary").innerHTML = [["in", "樣本內"], ["out", "樣本外（準）"]].map(([s, n]) => `<div class="card"><h3>抄底條件區辨力：${n}</h3>
+    <div class="sub">命中率＝低點前後 ${L.events_rule.near_low_window_days} 日內曾亮綠燈的事件比例；誤報率＝跌 5%～跌 10% 期間亮綠燈的天數比例；區辨力＝命中率 − 誤報率。</div>
+    <div class="tbl-wrap"><table style="margin-top:6px"><tr><th>條件</th><th class="num">事件數</th><th class="num">命中率</th><th class="num">誤報率</th><th class="num">區辨力</th></tr>
+    ${(E.summary[s] || []).map(r => `<tr><td>${lab[r.condition.replace("bottom_", "")]}</td><td class="num">${r.events}</td><td class="num">${pct(r.near_low_hit_pct, 0)}</td>
+      <td class="num">${pct(r.mid_false_alarm_pct, 0)}</td><td class="num">${isNum(r.discrimination_pp) ? (r.discrimination_pp > 0 ? "+" : "") + r.discrimination_pp.toFixed(0) : "—"}</td></tr>`).join("")}</table></div></div>`).join("");
+
+  if (trades.length) {
+    const t = document.getElementById("trades");
+    t.style.display = "";
+    t.innerHTML = `<h2>你的進場紀錄</h2><div class="tbl-wrap"><table><tr><th>日期</th><th>標的</th><th class="num">價格</th><th class="num">風險溫度</th><th>燈號</th><th>未達成的條件</th></tr>
+      ${trades.map(x => { const s = x.snapshot; if (!s) return ""; const miss = dims.filter(([d]) => !s.bottom[d]).map(([, l]) => l).join("、");
+        return `<tr><td>${x.date}</td><td>${x.ticker}</td><td class="num">${x.price}</td><td class="num">${isNum(s.risk_temperature) ? s.risk_temperature.toFixed(0) : "—"}</td>
+          <td>${s.bottom_count}/${s.bottom_total}</td><td>${miss}</td></tr>`; }).join("")}</table></div>`;
+  }
+})();
+</script>
+</body>
+</html>

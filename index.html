@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>台股市場風險體檢表</title>
+<link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="assets/icon-192.png">
+<meta name="theme-color" content="#2f6fde"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="風險體檢表">
+<link rel="stylesheet" href="assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+<script src="assets/common.js"></script>
+</head>
+<body>
+<main class="wrap" id="app"><p class="sub">載入中…</p></main>
+<script>
+renderShell();
+(async () => {
+  const app = document.getElementById("app");
+  let L, H, C, DH = {}, E = null;
+  try {
+    [L, H, C] = await Promise.all([getJSON("latest.json"), getJSON("history.json"), getJSON("history_checklist.json")]);
+    const hs = await Promise.all(L.dimensions.map(d => getJSON(`history_${d.key}.json`)));
+    L.dimensions.forEach((d, k) => DH[d.key] = hs[k]);
+  } catch (e) { return showError(app, e); }
+  try { E = await getJSON("events.json"); } catch (e) { /* 事件研究可選 */ }
+
+  const N = H.date.length, total = L.bottom_total;
+  const pos = Object.fromEntries(H.date.map((d, i) => [d, i]));
+  const cIdx = Object.fromEntries(C.date.map((d, i) => [d, i]));
+  const snap = d => { let i = H.date.findIndex(x => x > d); i = i === -1 ? N - 1 : Math.max(0, i - 1); return i; };  // 不晚於所選日的最近交易日
+  const failed = Object.entries(L.sources || {}).filter(([, s]) => s.status !== "ok");
+  const trades = (E && E.trades || []).map(t => t.date);
+
+  app.innerHTML = `
+  ${failed.length ? `<div class="warnbox">⚠ 以下來源最近一次更新失敗，最新幾天的相關指標可能是舊資料：${failed.map(([k]) => k).join("、")}（見最下方「資料狀態」）</div>` : ""}
+  <section class="card">
+    <div class="datebar">
+      <b>查看日期</b>
+      <button class="btn" id="prev">◀ 前一天</button>
+      <input type="date" id="pick" min="${H.date[0]}" max="${H.date[N - 1]}">
+      <button class="btn" id="next">後一天 ▶</button>
+      <button class="btn primary" id="latest">回到最新</button>
+      <span id="histTag"></span>
+    </div>
+    ${trades.length ? `<div class="chips" style="margin-top:8px"><span class="help">快速跳到你的進場日：</span>${trades.map(d => `<button class="chip" data-d="${d}">${d}</button>`).join("")}</div>` : ""}
+    <div class="help" style="margin-top:6px">也可以直接點下方走勢圖上的任何一天。鍵盤 ← → 可前後切換。</div>
+  </section>
+
+  <section class="hero">
+    <div class="card">
+      <div class="sub" id="dateLine"></div>
+      <h2 style="margin-top:6px">市場現在的狀態</h2>
+      <div class="help">恐慌和過熱分開看：恐慌高通常是機會，過熱高才是危險。</div>
+      <div class="grid g2" id="gauges" style="margin-top:10px;gap:10px"></div>
+      <div id="combo" class="chk" style="margin-top:10px"></div>
+      <details style="margin-top:10px"><summary class="help">風險溫度（參考：6 個維度平均，恐慌與過熱會互相抵消）</summary>
+      <div style="display:flex;align-items:baseline;gap:12px;margin-top:8px;flex-wrap:wrap">
+        <span class="big" style="font-size:36px" id="tNum"></span><span class="band-pill" id="tBand"></span><span class="sub">0–100，越高越危險</span>
+      </div>
+      <div class="thermo"><div class="needle" id="needle"></div></div>
+      <div class="thermo-scale"><span>0 低</span><span>30 中</span><span>60 偏高</span><span>80 高</span><span>100</span></div></details>
+      <p class="summary" id="summary"></p>
+      <div id="explain" style="margin-top:12px"></div>
+    </div>
+    <div class="card">
+      <h2>現在抄底，接刀風險有多高？</h2>
+      <div id="layerBox" style="margin-top:6px"></div>
+      <h3 style="margin-top:12px">第二層明細：止跌確認條件</h3>
+      <div style="margin-top:4px"><span class="lights" id="lights"></span> <span class="sub">個底部條件達成（估值僅供參考，不計入）</span></div>
+      <div class="help">這些條件看的是「止跌確認」，本來就會比最低點晚幾天亮；V 型急跌急彈時，最低點當天通常亮得少。各次修正的亮燈時點見「事件研究」頁。</div>
+      <div id="checklist" style="margin-top:6px"></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h3>風險溫度走勢</h3>
+    <div class="help">紅線＝風險溫度（參考）、橘虛線＝恐慌指數、紫虛線＝過熱指數（左軸），灰線＝加權指數（右軸），綠柱＝亮燈數。點圖上任一天即可查看那天的資料；點上方圖例可隱藏線條。</div>
+    <div id="tempChart" class="chart"></div>
+  </section>
+
+  <h2 style="margin:24px 0 4px">6 個維度</h2>
+  <div class="help" style="margin-bottom:10px">每個維度 0–100，越高越危險。分數＝該維度各指標「在過去 3 年中的相對位置（百分位）」的平均。點「看各指標」展開原始數值。</div>
+  <section class="grid g3" id="dims"></section>
+
+  <section class="card">
+    <h2>跟過去的大跌比</h2>
+    <div class="help">歷次從前高回落 ≥ ${L.events_rule.drawdown_threshold_pct}% 的修正段（演算法自動找出）。看當時在跌 5%、跌 10%、低點日各亮幾個燈，對照所選日期。</div>
+    <div class="tbl-wrap"><table id="analogs" style="margin-top:8px"></table></div>
+  </section>
+
+  <section class="card"><details><summary>資料狀態（各來源最後更新）</summary><div class="tbl-wrap"><table id="sources" style="margin-top:8px"></table></div>
+    <div class="sub">網頁產生時間：${L.generated_at}</div></details></section>`;
+
+  // ---------- 繪製某一天 ----------
+  const metaByKey = Object.fromEntries(L.dimensions.flatMap(d => d.indicators.map(i => [i.key, i])));
+  function indScore(i, p, date) {
+    if (!i.scored || !isNum(p)) return null;
+    if (i.unscored_months && i.unscored_months.includes(+date.slice(5, 7))) return null;
+    return i.direction === "lower_is_riskier" ? 100 - p : i.direction === "higher_is_riskier" ? p : null;
+  }
+  let cur = N - 1, chart;
+  function render(i) {
+    cur = Math.max(0, Math.min(N - 1, i));
+    const d = H.date[cur], t = H.risk_temperature[cur], dd = H.drawdown_pct[cur];
+    document.getElementById("pick").value = d;
+    document.getElementById("histTag").innerHTML = cur === N - 1 ? '<span class="tag">最新資料</span>' : `<span class="histnote">正在看歷史資料（${N - 1 - cur} 個交易日前）</span>`;
+    history.replaceState(null, "", cur === N - 1 ? location.pathname : `?date=${d}`);
+    document.getElementById("dateLine").textContent = `${d}　·　加權指數 ${fmt(H.taiex_close[cur], 0)}　·　距 252 日高點 ${pct(dd)}`;
+    const tn = document.getElementById("tNum"); tn.textContent = isNum(t) ? t.toFixed(0) : "—"; tn.style.color = riskColor(t);
+    const tb = document.getElementById("tBand"); tb.textContent = bandName(t, L.bands); tb.style.background = riskColor(t);
+    document.getElementById("needle").style.left = (isNum(t) ? t : 0) + "%";
+
+    // 恐慌／過熱指數
+    document.getElementById("gauges").innerHTML = (L.gauges || []).map(g => { const v = H["gauge_" + g.key] ? H["gauge_" + g.key][cur] : null;
+      return `<div class="chk" style="margin:0"><div class="dim-head"><div><b>${g.label}</b><div class="help">${g.question}</div></div>
+        <div class="score" style="color:${riskColor(v)}">${isNum(v) ? v.toFixed(0) : "—"}</div></div>
+        <div class="meter" style="height:6px;border-radius:3px;background:var(--chip-na);overflow:hidden;margin-top:4px"><i style="display:block;height:100%;width:${isNum(v) ? v : 0}%;background:${riskColor(v)}"></i></div>
+        <details><summary class="help">包含哪些指標</summary><div class="help">${g.indicators.join("、")}</div></details></div>`; }).join("");
+
+    // 恐慌 × 過熱 組合判讀
+    const gv = k => H["gauge_" + k] ? H["gauge_" + k][cur] : null, pv = gv("panic"), ov = gv("overheat");
+    const hiP = isNum(pv) && L.layers && pv >= L.layers.panic_zone.min_score, oh = (L.gauges || []).find(g => g.key === "overheat"), hiO = isNum(ov) && oh && ov >= (oh.high_score ?? 60);
+    const combo = !isNum(pv) || !isNum(ov) ? ["—", "資料不足"]
+      : hiP && !hiO ? ["恐慌高、過熱低", "最值得考慮抄底的組合，再看右邊兩層訊號與季線乖離確認是否真的超跌。"]
+      : !hiP && hiO ? ["恐慌低、過熱高", "最需要小心的組合。過熱只代表「不要滿倉」，不是賣出訊號。"]
+      : hiP && hiO ? ["恐慌高、過熱也高", "槓桿與估值還沒消化就開始下跌，接刀風險較高，等止跌確認再加碼。"]
+      : ["恐慌低、過熱低", "市場平穩，沒有明顯的抄底或減碼訊號。"];
+    document.getElementById("combo").innerHTML = `<b>${combo[0]}</b>　<span class="help">${combo[1]}</span>`;
+
+    // 兩層抄底訊號
+    if (L.layers) {
+      const LC = L.layers, dev = H.taiex_ma60_dev_pct ? H.taiex_ma60_dev_pct[cur] : null;
+      const lp = H.layer_panic ? H.layer_panic[cur] : null, lcf = H.layer_confirm ? H.layer_confirm[cur] : null;
+      const ic = v => v === 1 ? "✅" : v === 0 ? "❌" : "⬜";
+      document.getElementById("layerBox").innerHTML = `
+        <div class="chk-row"><span class="ic">${ic(lp)}</span><div><b>${LC.panic_zone.label}</b>　<span class="help">亮了${LC.panic_zone.action}</span>
+          <div class="help">恐慌指數 ≥ ${LC.panic_zone.min_score}：<b>${isNum(pv) ? pv.toFixed(0) : "—"}</b>　·　距季線乖離 ≤ ${LC.panic_zone.max_ma60_deviation_pct}%：<b>${pct(dev)}</b></div></div></div>
+        <div class="chk-row"><span class="ic">${ic(lcf)}</span><div><b>${LC.confirm.label}</b>　<span class="help">亮了${LC.confirm.action}</span>
+          <div class="help">下方底部條件亮 ≥ ${LC.confirm.min_count} 個：<b>${isNum(H.bottom_count[cur]) ? H.bottom_count[cur] : "—"} / ${total}</b>${LC.confirm.requires_panic_within_days ? `　·　且第一層在過去 ${LC.confirm.requires_panic_within_days} 日內亮過` : ""}</div></div></div>`;
+    }
+
+    // 檢查表
+    const ci = cIdx[d];
+    const rules = C.rules.map(r => ({ ...r, ok: ci === undefined ? null : r.met[ci] }));
+    const cnt = H.bottom_count[cur];
+    const lt = document.getElementById("lights");
+    lt.textContent = `${isNum(cnt) ? cnt : "—"} / ${total}`;
+    lt.style.color = cnt >= 3 ? cssVar("--ok") : cnt >= 1 ? cssVar("--warn") : cssVar("--danger");
+    document.getElementById("checklist").innerHTML = rules.map(r => {
+      const conds = r.conditions.map(c => { const m = ci === undefined ? null : c.met[ci];
+        return `<li>${mark(m === null ? null : m === 1)} ${c.text}：<b>${fmt(ci === undefined ? null : c.current[ci])}</b></li>`; }).join("");
+      return `<div class="chk-row"><span class="ic">${r.ok === 1 ? "✅" : r.ok === 0 ? "❌" : "⬜"}</span><div>
+        <div><b>${r.label}</b>${r.counted ? "" : ' <span class="tag">僅供參考</span>'}　<span class="help">${r.description}</span></div>
+        <details><summary>看數值（${r.mode}）</summary><ul>${conds}</ul></details></div></div>`;
+    }).join("");
+
+    // 一句話總結
+    const counted = rules.filter(r => r.counted);
+    const yes = counted.filter(r => r.ok === 1).map(r => r.label), no = counted.filter(r => r.ok === 0).map(r => r.label);
+    const dimS = L.dimensions.map(x => [x.label, H["dim_" + x.key][cur]]).filter(x => isNum(x[1])).sort((a, b) => b[1] - a[1]);
+    document.getElementById("summary").innerHTML =
+      (L.gauges || []).map(g => { const v = H["gauge_" + g.key] ? H["gauge_" + g.key][cur] : null; return `${g.label} <b>${isNum(v) ? v.toFixed(0) : "—"}</b>`; }).join("、") +
+      `（風險溫度 ${isNum(t) ? t.toFixed(0) : "—"}，參考），` +
+      (dimS.length ? `最危險的是 <b>${dimS.slice(0, 2).map(x => `${x[0]} ${x[1].toFixed(0)}`).join("、")}</b>。` : "") +
+      `<br>抄底條件達成 <b>${isNum(cnt) ? cnt : "—"}/${total}</b>` + (yes.length ? `：${yes.join("、")}` : "") +
+      (no.length ? `；還沒達成：<b>${no.join("、")}</b>` : "") + "。";
+
+    // 今日解讀（依當天數值自動產生的文字，不含新門檻）
+    try {
+    const gItems = key => L.dimensions.flatMap(x => x.indicators.filter(i => i.gauge === key && i.scored).map(i => {
+      const hi = DH[x.key].indicators[i.key] || { values: {}, pctile: null };
+      const sc = indScore(i, hi.pctile ? hi.pctile[cur] : null, d);
+      return { i, sc, v: fmt(hi.values[i.columns[0]] ? hi.values[i.columns[0]][cur] : null, 2, i.unit) };
+    })).filter(o => isNum(o.sc)).sort((a, b) => b.sc - a.sc);
+    const chg = key => { const g = H["gauge_" + key]; if (!g || cur < 5 || !isNum(g[cur]) || !isNum(g[cur - 5])) return "";
+      const x = g[cur] - g[cur - 5]; return Math.abs(x) < 3 ? "，和 5 個交易日前差不多" : `，比 5 個交易日前${x > 0 ? "上升" : "下降"} ${Math.abs(x).toFixed(0)} 分`; };
+    const lst = arr => arr.map(o => `${o.i.label}（${o.v}，${o.sc.toFixed(0)} 分）`).join("、");
+    const para = (title, body) => `<div class="chk" style="margin:0 0 8px"><b>${title}</b><div style="margin-top:4px;line-height:1.7">${body}</div></div>`;
+    const ex = [];
+    if (isNum(pv)) {
+      const it = gItems("panic"), hi = it.slice(0, 3), lo = it.slice(-2).reverse();
+      ex.push(para(`恐慌指數 ${pv.toFixed(0)}（${bandName(pv, L.bands)}）`,
+        `恐慌指數是 ${it.length} 個「已經發生的下跌與賣壓」指標的平均${chg("panic")}。` +
+        (hi.length ? `<br>拉高分數最多的是：${lst(hi)}。` : "") +
+        (lo.length ? `<br>相對平靜的是：${lst(lo)}。` : "") +
+        `<br>距 252 日高點 ${pct(dd)}。` + (pv >= (L.layers ? L.layers.panic_zone.min_score : 70)
+          ? "恐慌已達第一層門檻，代表賣壓已經相當明顯。" : "恐慌還沒到第一層門檻。")));
+    }
+    if (isNum(ov)) {
+      const it = gItems("overheat");
+      ex.push(para(`過熱指數 ${ov.toFixed(0)}（${bandName(ov, L.bands)}）`,
+        `過熱指數看的是槓桿、估值、利率有沒有「漲過頭」${chg("overheat")}。各項：${lst(it)}。` +
+        (hiO ? "<br>過熱偏高，代表就算要抄底，也不適合一次滿倉。" : "<br>過熱不高，槓桿與估值沒有明顯透支。")));
+    }
+    if (L.layers) {
+      const LC = L.layers, dev = H.taiex_ma60_dev_pct ? H.taiex_ma60_dev_pct[cur] : null;
+      const lp = H.layer_panic ? H.layer_panic[cur] : null, lcf = H.layer_confirm ? H.layer_confirm[cur] : null;
+      let t1 = lp === 1 ? `第一層亮：恐慌 ≥ ${LC.panic_zone.min_score}，且指數距季線 ${pct(dev)}，跌得夠深，可以開始分批買。`
+        : !isNum(pv) ? "第一層資料不足。"
+        : pv >= LC.panic_zone.min_score ? `第一層未亮：恐慌已夠高，但指數距季線只有 ${pct(dev)}，還沒到 ${LC.panic_zone.max_ma60_deviation_pct}%，跌得還不夠深。`
+        : `第一層未亮：恐慌 ${pv.toFixed(0)} 還沒到 ${LC.panic_zone.min_score}。`;
+      let t2 = lcf === 1 ? `第二層亮：止跌條件達成 ${cnt}/${total}，而且最近 ${LC.confirm.requires_panic_within_days || 60} 日內曾進恐慌區，可以考慮加碼。`
+        : isNum(cnt) && cnt >= LC.confirm.min_count ? `第二層未亮：止跌條件有 ${cnt}/${total}，但最近 ${LC.confirm.requires_panic_within_days || 60} 日內沒有進過恐慌區，可能只是下跌途中的反彈。`
+        : `第二層未亮：止跌條件只有 ${isNum(cnt) ? cnt : "—"}/${total}（需要 ${LC.confirm.min_count} 個）${no.length ? `，還差：${no.join("、")}` : ""}。`;
+      ex.push(para("兩層抄底訊號怎麼看", `${t1}<br>${t2}<br><span class="help">歷史上第一層亮後，指數常常還會再跌（見「事件研究」），所以是分批、不是一次買滿。</span>`));
+    }
+    document.getElementById("explain").innerHTML = `<h3 style="margin:0 0 8px">今日解讀</h3>` + ex.join("") +
+      `<div class="help">以上文字依當天數值自動產生，不是投資建議。</div>`;
+    } catch (err) {  // 解讀失敗不能影響其他區塊
+      document.getElementById("explain").innerHTML = `<div class="help">今日解讀產生失敗：${err.message}（請截圖給 Claude）</div>`;
+    }
+
+    // 維度卡片
+    document.getElementById("dims").innerHTML = L.dimensions.map(x => {
+      const s = H["dim_" + x.key][cur], h = DH[x.key];
+      const items = x.indicators.map(i => {
+        const hi = h.indicators[i.key] || { values: {}, pctile: null };
+        const p = hi.pctile ? hi.pctile[cur] : null, sc = indScore(i, p, d);
+        const v = i.columns.map(c => fmt(hi.values[c] ? hi.values[c][cur] : null, 2, i.unit)).join(" / ");
+        return { i, p, sc, v };
+      });
+      const worst = items.filter(o => isNum(o.sc)).sort((a, b) => b.sc - a.sc)[0];
+      const rows = items.map(({ i, p, sc, v }) => `<tr><td>${i.label}${i.scored ? "" : ' <span class="tag">參考</span>'}<div class="help">${dirText(i.direction)}</div></td>
+        <td class="num">${v}</td><td class="num" style="min-width:70px">${isNum(p) ? p.toFixed(0) : "—"}
+        <div class="pbar"><i style="width:${isNum(p) ? p : 0}%;background:${riskColor(isNum(sc) ? sc : null)}"></i></div></td></tr>`).join("");
+      return `<div class="card dimcard"><div class="top"><div><h3>${x.label}</h3><div class="help">${x.question}</div></div>
+        <div style="text-align:right"><div class="score" style="color:${riskColor(s)}">${isNum(s) ? s.toFixed(0) : "—"}</div><div class="sub">${bandName(s, L.bands)}</div></div></div>
+        <div class="meter"><i style="width:${isNum(s) ? s : 0}%;background:${riskColor(s)}"></i></div>
+        <div class="help">${worst ? `分數最高：${worst.i.label}（${worst.sc.toFixed(0)}）` : "資料不足"}</div>
+        <details><summary>看各指標</summary><div class="tbl-wrap"><table style="margin-top:6px"><tr><th>指標</th><th class="num">原始值</th><th class="num">百分位</th></tr>${rows}</table></div>
+        <div class="help" style="margin-top:4px">百分位＝在過去 3 年中的相對位置；長條顏色代表危險程度。</div></details>
+        <div style="margin-top:6px"><a href="dimension.html?d=${x.key}">看時間序列 →</a></div></div>`;
+    }).join("");
+
+    // 歷史對照（標出所選日期所在的事件）
+    const A = (L.analogs || []).slice().reverse();
+    const cell = o => o && isNum(o.bottom_count) ? `${o.bottom_count}/${total} <span class="sub">${isNum(o.risk_temperature) ? o.risk_temperature.toFixed(0) + "°" : ""}</span>` : "—";
+    document.getElementById("analogs").innerHTML =
+      `<tr><th>高點日</th><th>低點日</th><th class="num">跌幅</th><th class="num">天數</th><th>跌 5% 時</th><th>跌 10% 時</th><th>低點日</th></tr>` +
+      `<tr style="background:var(--chip-na)"><td><b>所選日期</b></td><td>${d}</td><td class="num"><b>${pct(dd)}</b></td><td></td><td colspan="3"><b>${isNum(cnt) ? cnt : "—"}/${total}</b> <span class="sub">${isNum(t) ? t.toFixed(0) + "°" : ""}</span></td></tr>` +
+      (A.length ? A.map(e => `<tr style="${e.high_date <= d && d <= e.low_date ? "outline:2px solid var(--accent)" : ""}"><td>${e.high_date}</td><td>${e.low_date}${e.ongoing ? " <span class='tag'>進行中</span>" : ""}</td>
+        <td class="num">${pct(e.drawdown_pct)}</td><td class="num">${e.days_to_low}</td><td>${cell(e.at_5)}</td><td>${cell(e.at_10)}</td><td>${cell(e.at_low)}</td></tr>`).join("")
+        : `<tr><td colspan="7" class="sub">尚無事件研究資料</td></tr>`);
+
+    if (chart) chart.setOption({ series: [{ markLine: { symbol: "none", silent: true, label: { formatter: d }, lineStyle: { color: cssVar("--accent"), width: 2 }, data: [{ xAxis: d }] } }] });
+  }
+
+  // 資料狀態
+  const S = Object.entries(L.sources || {});
+  document.getElementById("sources").innerHTML = `<tr><th>來源</th><th>狀態</th><th>最新資料日</th><th>最後成功</th><th>錯誤</th></tr>` +
+    (S.length ? S.map(([k, s]) => `<tr><td>${k}</td><td>${s.status === "ok" ? "✅ 正常" : "❌ 未更新"}</td><td>${s.last_data_date || "—"}</td>
+      <td>${(s.last_success_at || "—").replace("T", " ").slice(0, 16)}</td><td class="sub">${s.error || ""}</td></tr>`).join("") : `<tr><td colspan="5" class="sub">沒有狀態紀錄</td></tr>`);
+
+  // 走勢圖
+  chart = baseChart(document.getElementById("tempChart"));
+  const ax = { axisLabel: { color: cssVar("--muted") }, splitLine: { lineStyle: { color: cssVar("--border") } } };
+  chart.setOption({ ...baseOption(), grid: { left: 40, right: 56, top: 36, bottom: 60 },
+    dataZoom: [{ type: "inside", startValue: Math.max(0, N - 504) }, { type: "slider", height: 18, bottom: 8, startValue: Math.max(0, N - 504) }],
+    xAxis: { type: "category", data: H.date, ...ax },
+    yAxis: [{ min: 0, max: 100, ...ax }, { scale: true, ...ax, splitLine: { show: false } }, { min: 0, max: total * 4, show: false }],
+    series: [{ name: "風險溫度", type: "line", data: H.risk_temperature, showSymbol: false, lineStyle: { width: 1.5, color: cssVar("--danger") }, itemStyle: { color: cssVar("--danger") } },
+             { name: "加權指數", type: "line", yAxisIndex: 1, data: H.taiex_close, showSymbol: false, lineStyle: { width: 1, color: cssVar("--muted") }, itemStyle: { color: cssVar("--muted") } },
+             ...(L.gauges || []).filter(g => H["gauge_" + g.key]).map((g, k) => ({ name: g.label, type: "line", data: H["gauge_" + g.key], showSymbol: false,
+               lineStyle: { width: 1, type: "dashed", color: k ? "#9b59b6" : cssVar("--high") }, itemStyle: { color: k ? "#9b59b6" : cssVar("--high") } })),
+             { name: "亮燈數", type: "bar", yAxisIndex: 2, data: H.bottom_count, itemStyle: { color: cssVar("--ok"), opacity: .55 } }] });
+  chart.getZr().on("click", ev => {
+    const k = chart.convertFromPixel({ gridIndex: 0 }, [ev.offsetX, ev.offsetY])[0];
+    if (isNum(k) && chart.containPixel({ gridIndex: 0 }, [ev.offsetX, ev.offsetY])) render(Math.round(k));
+  });
+
+  // 控制項
+  document.getElementById("prev").onclick = () => render(cur - 1);
+  document.getElementById("next").onclick = () => render(cur + 1);
+  document.getElementById("latest").onclick = () => render(N - 1);
+  document.getElementById("pick").onchange = e => e.target.value && render(snap(e.target.value));
+  document.querySelectorAll(".chip[data-d]").forEach(b => b.onclick = () => render(snap(b.dataset.d)));
+  document.addEventListener("keydown", e => { if (e.target.tagName === "INPUT") return;
+    if (e.key === "ArrowLeft") render(cur - 1); if (e.key === "ArrowRight") render(cur + 1); });
+  const q = qs("date");
+  render(q ? snap(q) : N - 1);
+})();
+</script>
+</body>
+</html>
